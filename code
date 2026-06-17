@@ -1,0 +1,1025 @@
+<?php
+session_start();
+
+/*Database connection*/
+$host = "localhost";
+$user = "root";
+$pass = "";
+$db   = "medishop";
+
+$conn = mysqli_connect($host, $user, $pass, $db);
+if (!$conn) {
+    die("Connection failed: " . mysqli_connect_error());
+}
+mysqli_set_charset($conn, "utf8mb4");
+
+/*HELPER*/
+function clean($value)
+{
+    global $conn;
+    $value = trim($value ?? "");
+    return mysqli_real_escape_string($conn, $value);
+}
+
+$flashMessage = "";
+
+/*FORM HANDLING*/
+if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["action"])) {
+    $action = $_POST["action"];
+
+    /*REGISTER*/
+    if ($action === "register") {
+        $fullname = clean($_POST["fullname"] ?? "");
+        $email    = clean($_POST["email"] ?? "");
+        $password = $_POST["password"] ?? "";
+
+        if ($fullname === "" || $email === "" || $password === "") {
+            $flashMessage = "Please fill all register fields.";
+        } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $flashMessage = "Invalid email format.";
+        } else {
+            $hash = password_hash($password, PASSWORD_DEFAULT);
+
+            $stmt = mysqli_prepare(
+                $conn,
+                "INSERT INTO users(fullname,email,password) VALUES(?,?,?)"
+            );
+            mysqli_stmt_bind_param($stmt, "sss", $fullname, $email, $hash);
+
+            if (@mysqli_stmt_execute($stmt)) {
+                $flashMessage = "Account created successfully.";
+            } else {
+                $flashMessage = "Error: email may already exist.";
+            }
+        }
+    }
+
+    /*LOGIN*/
+    elseif ($action === "login") {
+        $email    = clean($_POST["email"] ?? "");
+        $password = $_POST["password"] ?? "";
+
+        if ($email === "" || $password === "") {
+            $flashMessage = "Please enter email and password.";
+        } else {
+            $sql  = "SELECT * FROM users WHERE email='$email' LIMIT 1";
+            $res  = mysqli_query($conn, $sql);
+
+            if ($res && mysqli_num_rows($res) === 1) {
+                $row = mysqli_fetch_assoc($res);
+                if (password_verify($password, $row["password"])) {
+                    $_SESSION["user"] = $row["fullname"];
+                    $flashMessage = "Login successful. Welcome " . $row["fullname"] . "!";
+                } else {
+                    $flashMessage = "Wrong password.";
+                }
+            } else {
+                $flashMessage = "User not found.";
+            }
+        }
+    }
+
+    /*CONTACT*/
+    elseif ($action === "contact") {
+        $name    = clean($_POST["name"] ?? "");
+        $email   = clean($_POST["email"] ?? "");
+        $message = clean($_POST["message"] ?? "");
+
+        if ($name === "" || $email === "" || $message === "") {
+            $flashMessage = "Please fill all contact fields.";
+        } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $flashMessage = "Invalid email in contact form.";
+        } else {
+            $stmt = mysqli_prepare(
+                $conn,
+                "INSERT INTO messages(name,email,message) VALUES(?,?,?)"
+            );
+            mysqli_stmt_bind_param($stmt, "sss", $name, $email, $message);
+            mysqli_stmt_execute($stmt);
+            $flashMessage = "Message sent successfully.";
+        }
+    }
+
+    /*CASHOUT WITH PAYMENT METHOD*/
+    elseif ($action === "cashout") {
+
+        $fullname = clean($_POST["fullname"] ?? "");
+        $address  = clean($_POST["address"] ?? "");
+        $phone    = clean($_POST["phone"] ?? "");
+
+        /* NEW PAYMENT FIELDS */
+        $payment_method = clean($_POST["payment_method"] ?? "cod");
+        $bank_name = clean($_POST["bank_name"] ?? "");
+        $account_name = clean($_POST["account_name"] ?? "");
+        $iban = clean($_POST["iban"] ?? "");
+        $reference_number = clean($_POST["reference_number"] ?? "");
+
+        $total    = floatval($_POST["total"] ?? 0);
+        $itemsJson = $_POST["items_json"] ?? "[]";
+        $items = json_decode($itemsJson, true);
+
+        if ($fullname === "" || $address === "" || $phone === "") {
+            $flashMessage = "Please fill all cashout fields.";
+        } elseif (!is_array($items) || count($items) === 0) {
+            $flashMessage = "Cart is empty.";
+        } else {
+            $stmt = mysqli_prepare(
+                $conn,
+                "INSERT INTO orders(customer_name,address,phone,total,payment_method,bank_name,account_name,iban,reference_number)
+                 VALUES(?,?,?,?,?,?,?,?,?)"
+            );
+            mysqli_stmt_bind_param($stmt, "sssdsssss",
+                $fullname,
+                $address,
+                $phone,
+                $total,
+                $payment_method,
+                $bank_name,
+                $account_name,
+                $iban,
+                $reference_number
+            );
+            mysqli_stmt_execute($stmt);
+
+            $order_id = mysqli_insert_id($conn);
+
+            $stmt2 = mysqli_prepare(
+                $conn,
+                "INSERT INTO order_items(order_id,product_name,price) VALUES(?,?,?)"
+            );
+
+            foreach ($items as $it) {
+                $pname = clean($it["name"] ?? "");
+                $pprice = floatval($it["price"] ?? 0);
+                mysqli_stmt_bind_param($stmt2, "isd", $order_id, $pname, $pprice);
+                mysqli_stmt_execute($stmt2);
+            }
+
+            $flashMessage = "Order confirmed! Your order ID is #$order_id.";
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MediShop - One Page App</title>
+
+    <!-- Bootstrap -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet"/>
+
+    <style>
+        html,body{
+            height:100%;
+        }
+
+    /*GLOBAL*/
+    * { box-sizing: border-box; }
+    body {
+        margin: 0;
+        background: #f3f4f6;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: #111827;
+        display:flex;
+        flex-direction:column;
+    }
+    footer{
+        margin-top:auto !important;
+    }
+
+    /*NAVBAR*/
+    .navbar-brand {
+        font-weight: 700;
+    }
+    .nav-link.active {
+        color: #0d6efd !important;
+        font-weight: 600;
+    }
+
+    /*CART ICON*/
+    .cart-box {
+        position: relative;
+        cursor: pointer;
+        margin-left: 15px;
+        display: flex;
+        align-items: center;
+    }
+    .cart-icon {
+        width: 30px;
+        filter: brightness(0) invert(1);
+        transition: 0.2s;
+    }
+    .cart-icon:hover {
+        transform: scale(1.1);
+    }
+    .cart-count {
+        position: absolute;
+        top: -6px;
+        right: -6px;
+        background: #ff2d2d;
+        color: white;
+        font-size: 11px;
+        padding: 2px 6px;
+        border-radius: 50%;
+        font-weight: bold;
+    }
+
+    /*HERO*/
+    .hero-section {
+        height: 60vh;
+        background:
+            linear-gradient(#00000080, #00000080),
+            url("backgroud pic.jpg") center/cover no-repeat;
+        color: #ffffff;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        text-align: center;
+        padding: 20px;
+    }
+    .hero-section h1 { font-size: 2.4rem; font-weight: 800; margin-bottom: 10px; }
+    .hero-section .lead {
+        font-size: 1.1rem;
+        max-width: 600px;
+        margin: 0 auto 20px;
+    }
+
+    /*CARDS*/
+    .card,
+    .card.product-card,
+    #section-categories .card,
+    #section-home .card {
+        background-color: #ffffff !important;
+        border-radius: 14px;
+        border: none;
+        transition: 0.25s ease;
+        box-shadow: 0 4px 18px rgba(0,0,0,0.10);
+    }
+    .card:hover {
+        transform: translateY(-6px);
+        box-shadow: 0 12px 28px rgba(0,0,0,0.18);
+    }
+
+    /* HOME categories icons */
+    #section-home .category-img {
+        width: 80px;
+        height: 80px;
+        object-fit: contain;
+        margin: 0 auto 10px;
+    }
+
+    /* PRODUCT icons */
+    .product-card img {
+        width: 120px;
+        height: 120px;
+        object-fit: contain;
+        margin: 0 auto 10px;
+    }
+
+    /*CATEGORIES PAGE*/
+    #section-categories .card {
+        border-radius: 20px;
+        padding: 35px 20px;
+        text-align: center;
+        box-shadow: 0 8px 25px rgba(0,0,0,0.10);
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+    }
+
+    #section-categories .category-img {
+        display: block !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        margin-bottom: 15px !important;
+        width: 140px !important;
+        height: 140px !important;
+        object-fit: contain !important;
+    }
+
+    #section-categories h5 {
+        font-size: 1.3rem;
+        font-weight: 700;
+        margin-bottom: 8px;
+    }
+    #section-categories p {
+        font-size: 0.9rem;
+        color: #6b7280;
+    }
+    #section-categories .row {
+        justify-content: center;
+    }
+
+    /*FORMS*/
+    .form-wrapper {
+        min-height: 60vh;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        padding: 20px;
+    }
+    .form-card {
+        background: #ffffff;
+        padding: 26px;
+        border-radius: 14px;
+        max-width: 450px;
+        width: 100%;
+        box-shadow: 0 12px 30px rgba(0,0,0,0.15);
+    }
+    .form-card h2 {
+        text-align: center;
+        margin-bottom: 18px;
+    }
+
+    /*APP SECTIONS*/
+    .app-section { display: none; }
+    .app-section.active { display: block; }
+
+    /*TOAST*/
+    #toastBox {
+        position: fixed;
+        bottom: 20px;
+        right: 20px;
+        z-index: 999999;
+    }
+    .toast {
+        background: #0d6efd;
+        color: white;
+        padding: 12px 18px;
+        border-radius: 8px;
+        margin-top: 10px;
+        animation: fade 3s forwards;
+        font-weight: 500;
+        box-shadow: 0 5px 20px rgba(0,0,0,0.25);
+    }
+    @keyframes fade {
+        0% { opacity: 0; transform: translateY(20px); }
+        10% { opacity: 1; transform: translateY(0); }
+        90% { opacity: 1; }
+        100% { opacity: 0; transform: translateY(20px); }
+    }
+
+    /*CART SIDEBAR*/
+    #cartSidebar {
+        position: fixed;
+        top: 0;
+        right: -380px;
+        width: 340px;
+        height: 100vh;
+        background: #ffffff;
+        box-shadow: -5px 0 25px rgba(0,0,0,0.25);
+        padding: 20px;
+        transition: 0.3s ease;
+        z-index: 999998;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+    }
+    #cartSidebar.active { right: 0; }
+    #closeCart { font-size: 22px; cursor: pointer; color: #ef4444; }
+
+    .cart-item {
+        display: flex;
+        align-items: center;
+        margin-bottom: 12px;
+        border-bottom: 1px solid #e5e7eb;
+        padding-bottom: 8px;
+    }
+    .cart-item img {
+        width: 60px;
+        height: 60px;
+        object-fit: contain;
+        margin-right: 12px;
+    }
+    .cart-item-name {
+        font-weight: 600;
+        font-size: 0.95rem;
+    }
+    .cart-remove {
+        margin-left: auto;
+        cursor: pointer;
+        color: #ef4444;
+        font-size: 20px;
+    }
+    .cart-total {
+        font-size: 18px;
+        font-weight: 700;
+        margin-top: 12px;
+    }
+
+    footer { margin-top: 40px; }
+
+    @media (max-width: 768px) {
+        #cartSidebar { width: 100%; right: -100%; }
+        #cartSidebar.active { right: 0; }
+    }
+    </style>
+
+</head>
+<body>
+
+<!-- SHOW PHP TOAST MESSAGE (IF ANY) -->
+<?php if (!empty($flashMessage)) : ?>
+<script>
+window.addEventListener("DOMContentLoaded", function () {
+    var msg = <?php echo json_encode($flashMessage); ?>;
+    if (typeof showToast === "function") {
+        showToast(msg);
+    } else {
+        alert(msg);
+    }
+});
+</script>
+<?php endif; ?>
+
+<!--Navbar-->
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark py-3 sticky-top">
+    <div class="container">
+        <a class="navbar-brand nav-link-section" href="#" data-section="home">MediShop</a>
+
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navMenu">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+
+        <div id="navMenu" class="collapse navbar-collapse">
+            <ul class="navbar-nav ms-auto me-3">
+                <li class="nav-item"><a class="nav-link nav-link-section active" href="#" data-section="home">Home</a></li>
+                <li class="nav-item"><a class="nav-link nav-link-section" href="#" data-section="categories">Categories</a></li>
+                <li class="nav-item"><a class="nav-link nav-link-section" href="#" data-section="contact">Contact</a></li>
+                <li class="nav-item"><a class="nav-link nav-link-section" href="#" data-section="admin">Admin</a></li>
+            </ul>
+
+            <!--Search-->
+            <form class="d-flex" id="topSearchForm">
+                <input id="navSearch" class="form-control me-2" type="search" placeholder="Search..." />
+                <button class="btn btn-outline-light">Search</button>
+            </form>
+
+            <!--Cart icon-->
+            <div class="cart-box">
+                <span class="cart-count">0</span>
+                <img class="cart-icon" src="https://cdn-icons-png.flaticon.com/512/833/833314.png" alt="Cart">
+            </div>
+
+            <a href="#" class="btn btn-primary ms-3 nav-link-section" data-section="login">Login</a>
+            <a href="#" class="btn btn-outline-light ms-2 nav-link-section" data-section="register">Register</a>
+        </div>
+    </div>
+</nav>
+
+<!--Home-->
+<section id="section-home" class="app-section active">
+    <header class="hero-section">
+        <div class="container">
+            <h1>Your Trusted Medical Supplies Store</h1>
+            <p class="lead">Quality medical equipment, protective items, and healthcare essentials.</p>
+            <a href="#" class="btn btn-lg btn-primary nav-link-section" data-section="categories">Shop by Category</a>
+        </div>
+    </header>
+
+    <section class="py-5">
+        <div class="container">
+            <h2 class="text-center fw-bold mb-4">Shop by Category</h2>
+            <div class="row g-4 justify-content-center">
+
+                <div class="col-md-3">
+                    <div class="card p-3 text-center shadow-sm">
+                        <img src="medicines.png" class="category-img">
+                        <h5 class="fw-bold">Medicine</h5>
+                        <p class="text-muted small">Tablets, syrups and more.</p>
+                    </div>
+                </div>
+
+                <div class="col-md-3">
+                    <div class="card p-3 text-center shadow-sm">
+                        <img src="masks.jpg" class="category-img">
+                        <h5 class="fw-bold">Protective Masks</h5>
+                        <p class="text-muted small">Surgical & N95 masks.</p>
+                    </div>
+                </div>
+
+                <div class="col-md-3">
+                    <div class="card p-3 text-center shadow-sm">
+                        <img src="medical equipment.jpg" class="category-img">
+                        <h5 class="fw-bold">Medical Equipment</h5>
+                        <p class="text-muted small">Devices & tools.</p>
+                    </div>
+                </div>
+
+                <div class="col-md-3">
+                    <div class="card p-3 text-center shadow-sm">
+                        <img src="78e194fd-bbe3-495e-b781-297a7780f507.png" class="category-img">
+                        <h5 class="fw-bold">Accessories</h5>
+                        <p class="text-muted small">Gauze, bandages, more.</p>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </section>
+
+    <!--Featured-->
+    <section class="py-5 bg-light">
+        <div class="container">
+            <h2 class="text-center fw-bold mb-4">Featured Products</h2>
+            <div class="row g-4">
+
+                <div class="col-md-3">
+                    <div class="card product-card p-3 text-center shadow-sm">
+                        <img src="medicines.png">
+                        <h5>Antiseptic Spray</h5>
+                        <p class="text-primary fw-bold fs-5">$8.00</p>
+                        <button class="btn btn-outline-primary addCartBtn">Add to Cart</button>
+                    </div>
+                </div>
+
+                <div class="col-md-3">
+                    <div class="card product-card p-3 text-center shadow-sm">
+                        <img src="masks.jpg">
+                        <h5>Surgical Mask</h5>
+                        <p class="text-primary fw-bold fs-5">$1.50</p>
+                        <button class="btn btn-outline-primary addCartBtn">Add to Cart</button>
+                    </div>
+                </div>
+
+                <div class="col-md-3">
+                    <div class="card product-card p-3 text-center shadow-sm">
+                        <img src="digial thermometer.jpg">
+                        <h5>Digital Thermometer</h5>
+                        <p class="text-primary fw-bold fs-5">$12.00</p>
+                        <button class="btn btn-outline-primary addCartBtn">Add to Cart</button>
+                    </div>
+                </div>
+
+                <div class="col-md-3">
+                    <div class="card product-card p-3 text-center shadow-sm">
+                        <img src="Medcal GAuze.jpg">
+                        <h5>Medical Gauze</h5>
+                        <p class="text-primary fw-bold fs-5">$4.50</p>
+                        <button class="btn btn-outline-primary addCartBtn">Add to Cart</button>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </section>
+</section>
+
+<!-- CATEGORIES PAGE -->
+<section id="section-categories" class="app-section">
+    <div class="container py-5">
+        <h2 class="fw-bold mb-4 text-center">All Categories</h2>
+        <div class="row g-4" id="categoriesContainer"></div>
+    </div>
+</section>
+
+<!-- ADMIN PAGE -->
+<section id="section-admin" class="app-section">
+    <div class="container py-5" id="adminContainer"></div>
+</section>
+
+<!-- SEARCH PAGE -->
+<section id="section-search" class="app-section">
+    <div class="container py-5">
+        <h2 class="fw-bold mb-4">Search Results</h2>
+        <div class="row g-4" id="searchResults"></div>
+    </div>
+</section>
+
+<!-- LOGIN PAGE -->
+<section id="section-login" class="app-section">
+    <div class="form-wrapper">
+        <div class="form-card">
+            <h2>Login</h2>
+            <form id="loginForm" method="post">
+                <input type="hidden" name="action" value="login">
+                <input required type="email" class="form-control mb-3" placeholder="Email" name="email">
+                <input required type="password" class="form-control mb-3" placeholder="Password" name="password">
+                <button class="btn btn-primary w-100">Login</button>
+            </form>
+        </div>
+    </div>
+</section>
+
+<!-- REGISTER PAGE -->
+<section id="section-register" class="app-section">
+    <div class="form-wrapper">
+        <div class="form-card">
+            <h2>Register</h2>
+            <form id="registerForm" method="post">
+                <input type="hidden" name="action" value="register">
+                <input required class="form-control mb-3" placeholder="Full Name" name="fullname">
+                <input required type="email" class="form-control mb-3" placeholder="Email" name="email">
+                <input required type="password" class="form-control mb-3" placeholder="Password" name="password">
+                <button class="btn btn-primary w-100">Create Account</button>
+            </form>
+        </div>
+    </div>
+</section>
+
+<!-- CONTACT PAGE -->
+<section id="section-contact" class="app-section">
+    <div class="form-wrapper">
+        <div class="form-card">
+            <h2>Contact Us</h2>
+            <form id="contactForm" method="post">
+                <input type="hidden" name="action" value="contact">
+                <input required class="form-control mb-3" placeholder="Name" name="name">
+                <input required type="email" class="form-control mb-3" placeholder="Email" name="email">
+                <textarea required class="form-control mb-3" placeholder="Message" rows="4" name="message"></textarea>
+                <button class="btn btn-primary w-100">Send Message</button>
+            </form>
+        </div>
+    </div>
+</section>
+
+<!-- CASHOUT PAGE (EDITED: PAYMENT METHODS ADDED) -->
+<section id="section-cashout" class="app-section">
+    <div class="container py-5">
+        <h2 class="fw-bold mb-4">Cashout</h2>
+        <div class="row">
+            <div class="col-md-7 mb-4">
+                <h5>Your Items</h5>
+                <div id="cashoutItems" class="list-group mb-3"></div>
+                <p class="fw-bold">Total: $<span id="cashoutTotal">0.00</span></p>
+            </div>
+
+            <div class="col-md-5">
+                <h5>Customer Info</h5>
+                <form id="cashoutForm" method="post">
+                    <input type="hidden" name="action" value="cashout">
+
+                    <input required class="form-control mb-2" placeholder="Full Name" name="fullname">
+                    <input required class="form-control mb-2" placeholder="Address" name="address">
+                    <input required class="form-control mb-2" placeholder="Phone Number" name="phone">
+
+                    <!-- PAYMENT METHOD ADDED -->
+                    <h5 class="mt-3">Payment Method</h5>
+
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="radio" name="payment_method" value="cod" checked>
+                        <label class="form-check-label">Cash on Delivery</label>
+                    </div>
+
+                    <div class="form-check mb-3">
+                        <input class="form-check-input" type="radio" name="payment_method" value="bank">
+                        <label class="form-check-label">Bank Transfer</label>
+                    </div>
+
+                    <!-- BANK DETAILS (Shown only when bank selected) -->
+                    <div id="bankDetails" style="display:none;">
+                        <input class="form-control mb-2" placeholder="Bank Name" name="bank_name">
+                        <input class="form-control mb-2" placeholder="Account Holder Name" name="account_name">
+                        <input class="form-control mb-2" placeholder="IBAN Number" name="iban">
+                        <input class="form-control mb-2" placeholder="Transaction Reference Number" name="reference_number">
+                    </div>
+
+                    <script>
+                    document.addEventListener("change", function(e){
+                        if(e.target.name === "payment_method"){
+                            if(e.target.value === "bank"){
+                                document.getElementById("bankDetails").style.display = "block";
+                            } else {
+                                document.getElementById("bankDetails").style.display = "none";
+                            }
+                        }
+                    });
+                    </script>
+                    <!-- END PAYMENT METHOD -->
+
+                    <button class="btn btn-success w-100 mt-2">Confirm Order</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- TOAST + CART SIDEBAR -->
+<div id="toastBox"></div>
+
+<div id="cartSidebar">
+    <div>
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h3>Your Cart</h3>
+            <span id="closeCart">&times;</span>
+        </div>
+        <div id="cartItems"></div>
+    </div>
+    <div>
+        <div class="cart-total">
+            Total: $<span id="cartTotal">0.00</span>
+        </div>
+        <button id="cashoutBtn" class="btn btn-primary w-100 mt-3" disabled>Cashout</button>
+    </div>
+</div>
+
+<!-- FOOTER -->
+<footer class="bg-dark text-light text-center py-4">
+    <p class="mb-1">&copy; 2025 MediShop. All rights reserved.</p>
+    <small>Single-page demo application.</small>
+</footer>
+
+<!-- JS -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+/*HELPERS*/
+const $  = (s, p=document) => p.querySelector(s);
+const $$ = (s, p=document) => p.querySelectorAll(s);
+
+/*PRODUCT DATABASE*/
+const PRODUCTS = [
+    { name: "Antiseptic Spray", price: 8.0, img: "medicines.png" },
+    { name: "Surgical Mask", price: 1.5, img: "masks.jpg" },
+    { name: "Digital Thermometer", price: 12.0, img: "digial thermometer.jpg" },
+    { name: "Medical Gauze", price: 4.5, img: "Medcal GAuze.jpg" }
+];
+
+/*NAVIGATION*/
+const sections = $$(".app-section");
+const navLinks = $$(".nav-link-section");
+
+function showSection(sec) {
+    sections.forEach(s => s.classList.remove("active"));
+    navLinks.forEach(n => n.classList.remove("active"));
+    const target = document.querySelector(`#section-${sec}`);
+    if (target) target.classList.add("active");
+    
+    const navLink = document.querySelector(`.nav-link-section[data-section="${sec}"]`);
+    if (navLink) navLink.classList.add("active");
+
+    window.scrollTo(0, 0);
+}
+
+document.addEventListener("click", e => {
+    if (e.target.classList.contains("nav-link-section")) {
+        e.preventDefault();
+        showSection(e.target.dataset.section);
+    }
+});
+
+/*TOAST*/
+function showToast(msg) {
+    const t = document.createElement("div");
+    t.className = "toast";
+    t.textContent = msg;
+    $("#toastBox").appendChild(t);
+    setTimeout(() => t.remove(), 3000);
+}
+
+/*CART*/
+let cart = [];
+const cartSidebar   = $("#cartSidebar");
+const cartItemsBox  = $("#cartItems");
+const cartTotalUI   = $("#cartTotal");
+const cartCountUI   = $(".cart-count");
+const cashoutBtn    = $("#cashoutBtn");
+const cashoutItems  = $("#cashoutItems");
+const cashoutTotal  = $("#cashoutTotal");
+
+$(".cart-box").addEventListener("click", () => {
+    cartSidebar.classList.add("active");
+});
+
+$("#closeCart").addEventListener("click", () => {
+    cartSidebar.classList.remove("active");
+});
+
+/* ADD TO CART */
+document.addEventListener("click", e => {
+    if (e.target.classList.contains("addCartBtn")) {
+
+        const card = e.target.closest(".product-card");
+        const name = card.querySelector("h5").innerText;
+        const price = parseFloat(card.querySelector(".text-primary").innerText.replace("$",""));
+        const img = card.querySelector("img").src;
+
+        cart.push({ name, price, img });
+        updateCartUI();
+        showToast(`"${name}" added to cart`);
+
+        cartSidebar.classList.add("active");
+    }
+});
+
+function updateCartUI() {
+    cartItemsBox.innerHTML = "";
+    let total = 0;
+
+    cart.forEach((item, index) => {
+        total += item.price;
+        cartItemsBox.innerHTML += `
+            <div class="cart-item">
+                <img src="${item.img}">
+                <div>
+                    <div class="cart-item-name">${item.name}</div>
+                    <div class="text-primary">$${item.price.toFixed(2)}</div>
+                </div>
+                <span class="cart-remove" data-index="${index}">&times;</span>
+            </div>
+        `;
+    });
+
+    cartTotalUI.textContent = total.toFixed(2);
+    cartCountUI.textContent = cart.length;
+
+    cashoutBtn.disabled = cart.length === 0;
+}
+
+/* REMOVE FROM CART */
+document.addEventListener("click", e => {
+    if (e.target.classList.contains("cart-remove")) {
+        const i = e.target.dataset.index;
+        cart.splice(i, 1);
+        updateCartUI();
+    }
+});
+
+/*CASHOUT PAGE LOGIC*/
+function renderCashoutPage() {
+    cashoutItems.innerHTML = "";
+    let total = 0;
+
+    cart.forEach(item => {
+        total += item.price;
+        const row = document.createElement("div");
+        row.className = "list-group-item d-flex justify-content-between align-items-center";
+        row.innerHTML = `
+            <span>${item.name}</span>
+            <span>$${item.price.toFixed(2)}</span>
+        `;
+        cashoutItems.appendChild(row);
+    });
+
+    cashoutTotal.textContent = total.toFixed(2);
+}
+
+/* When user clicks Cashout button in cart sidebar */
+cashoutBtn.addEventListener("click", () => {
+    if (cart.length === 0) {
+        showToast("Your cart is empty");
+        return;
+    }
+    cartSidebar.classList.remove("active");
+    renderCashoutPage();
+    showSection("cashout");
+});
+
+/* Cashout form submit -> send to PHP with cart items */
+const cashoutForm = $("#cashoutForm");
+if (cashoutForm) {
+    cashoutForm.addEventListener("submit", e => {
+        e.preventDefault();
+
+        if (cart.length === 0) {
+            showToast("Your cart is empty");
+            return;
+        }
+
+        const itemsField = document.createElement("input");
+        itemsField.type = "hidden";
+        itemsField.name = "items_json";
+        itemsField.value = JSON.stringify(cart);
+
+        const totalField = document.createElement("input");
+        totalField.type = "hidden";
+        totalField.name = "total";
+        const total = cart.reduce((sum, item) => sum + item.price, 0);
+        totalField.value = total.toFixed(2);
+
+        cashoutForm.appendChild(itemsField);
+        cashoutForm.appendChild(totalField);
+
+        cashoutForm.submit();
+    });
+}
+
+/*HOME → CATEGORIES PAGE COPY*/
+function loadCategoriesPage() {
+    const homeCats = $$("#section-home .category-img");
+    const container = $("#categoriesContainer");
+    container.innerHTML = "";
+
+    homeCats.forEach(img => {
+        const card  = img.closest(".card");
+        const title = card.querySelector("h5").innerText;
+        const desc  = card.querySelector("p").innerText;
+
+        container.innerHTML += `
+            <div class="col-md-3">
+                <div class="card text-center shadow-sm">
+                    <img src="${img.src}" class="category-img">
+                    <h5>${title}</h5>
+                    <p>${desc}</p>
+                </div>
+            </div>
+        `;
+    });
+}
+
+/*ADMIN PAGE*/
+function loadAdminPage() {
+    $("#adminContainer").innerHTML = `
+        <h2 class="fw-bold mb-4">Admin Dashboard (Demo)</h2>
+        <p class="text-muted mb-4">This page is a front-end mockup. Data is stored in the database through other forms (register, contact, cashout).</p>
+        <div class="row g-4">
+
+            <div class="col-md-6">
+                <div class="card p-3 shadow-sm">
+                    <h5>Add Category (UI only)</h5>
+                    <input class="form-control mb-2" placeholder="Category Name">
+                    <textarea class="form-control mb-2" rows="2" placeholder="Description"></textarea>
+                    <button class="btn btn-primary w-100" type="button" onclick="showToast('Demo only – not saved to DB')">Save Category</button>
+                </div>
+            </div>
+
+            <div class="col-md-6">
+                <div class="card p-3 shadow-sm">
+                    <h5>Add Product (UI only)</h5>
+                    <select class="form-select mb-2">
+                        <option>Medicine</option>
+                        <option>Protective Masks</option>
+                        <option>Medical Equipment</option>
+                        <option>Accessories</option>
+                    </select>
+                    <input class="form-control mb-2" placeholder="Product Name">
+                    <input class="form-control mb-2" placeholder="Price">
+                    <input class="form-control mb-2" placeholder="Image URL">
+                    <button class="btn btn-primary w-100" type="button" onclick="showToast('Demo only – not saved to DB')">Save Product</button>
+                </div>
+            </div>
+
+        </div>
+    `;
+}
+
+/*SEARCH*/
+$("#topSearchForm").addEventListener("submit", e => {
+    e.preventDefault();
+
+    const q = $("#navSearch").value.trim().toLowerCase();
+    const box = $("#searchResults");
+
+    showSection("search");
+    box.innerHTML = "";
+
+    if (!q) return showToast("Enter a search term");
+
+    const found = PRODUCTS.filter(p => p.name.toLowerCase().includes(q));
+
+    if (found.length === 0) {
+        box.innerHTML = `
+            <h4 class="text-danger">❌ Item Not Found</h4>
+            <p class="text-muted">Available items:</p>
+        `;
+        PRODUCTS.forEach(p => {
+            box.innerHTML += `
+                <div class="col-md-3">
+                    <div class="card product-card p-3 text-center shadow-sm">
+                        <img src="${p.img}">
+                        <h5>${p.name}</h5>
+                        <p class="text-primary fw-bold fs-5">$${p.price}</p>
+                        <button class="btn btn-outline-primary addCartBtn">Add to Cart</button>
+                    </div>
+                </div>
+            `;
+        });
+        return;
+    }
+
+    found.forEach(p => {
+        box.innerHTML += `
+            <div class="col-md-3">
+                <div class="card product-card p-3 text-center shadow-sm">
+                    <img src="${p.img}">
+                    <h5>${p.name}</h5>
+                    <p class="text-primary fw-bold fs-5">$${p.price}</p>
+                    <button class="btn btn-outline-primary addCartBtn">Add to Cart</button>
+                </div>
+            </div>
+        `;
+    });
+});
+
+/*SIMPLE FORM HANDLING */
+function attachSimpleForm(id, msg) {
+    const f = $(`#${id}`);
+    if (!f) return;
+    f.addEventListener("submit", e => {
+    });
+}
+attachSimpleForm("loginForm", "Login success (demo)");
+attachSimpleForm("registerForm", "Account created (demo)");
+attachSimpleForm("contactForm", "Message sent");
+
+/*INIT*/
+loadCategoriesPage();
+loadAdminPage();
+showSection("home");
+updateCartUI();
+</script>
+
+</body>
+</html>
